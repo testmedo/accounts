@@ -7,7 +7,7 @@
 <div class="grid" style="margin-bottom:8px"><button class="b s g" style="width:100%" onclick="openAll()">فتح كل الحسابات</button><button class="b s g" style="width:100%" onclick="closeAll()">طي الكل</button></div>
 <div id="l"></div>
 <button class="b" onclick="saveAll()">حفظ كل التعديلات</button></main>
-<script src="js/app.js?v=41"></script><script>
+<script src="js/app.js?v=43"></script><script>
 const U=guard(['admin']);
 const HE=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),KIND_AR={expense:'مصروف',revenue:'إيراد'};
 const enc=n=>encodeURIComponent(n).replace(/'/g,'%27'),arS=(x,y)=>x.localeCompare(y,'ar'),COL=['var(--teal)','var(--gold)','#7a5fa8','#2f8394','#9b6b2f','#5a7d3a'];

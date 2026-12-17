@@ -1,0 +1,101 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>المزامنة والتحويل</title>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/style.css?v=43">
+<style>#log{max-height:300px;overflow:auto;background:#f7faf9;border:1px solid var(--line);border-radius:8px;padding:8px;font-size:.82rem;line-height:1.7;margin-top:8px}#log div.e{color:#b3341f}#log div.k{color:#237a4b}#log div.w{color:#8a6200}
+.rt{border-collapse:collapse;width:100%;font-size:.85rem;margin-top:8px}.rt td,.rt th{border:1px solid var(--line);padding:4px 8px;text-align:start}.rt th{background:#e8f1f0}.rt .bad{background:#fbe9e5;color:#b3341f;font-weight:700}</style></head><body>
+<main><div id="msg" class="hide"></div>
+
+<div class="card frm"><h2>حالة النظام</h2><div id="st" class="msg">جارٍ القراءة…</div>
+<small>المرجع الوحيد لمن يعمل الآن هو جدول sys_state في القاعدة الاحتياطية. عند توقف الرئيسية يحوّل أول متصفح يكتشف ذلك الجميع تلقائيًا للاحتياطية (خلال ~20 ثانية)، وتُسجَّل كل المعاملات في sync_log لتعود للرئيسية.</small>
+<div class="grid"><button class="b g" onclick="refreshStatus(true)">تحديث الحالة ومقارنة الأعداد</button><button class="b r" onclick="manualFail()">تحويل يدوي للاحتياطية (صيانة / تجربة)</button></div><div id="cmp"></div></div>
+
+<div class="card frm"><h2>١) تحديث الاحتياطية من الرئيسية</h2>
+<small>نسخ كامل لكل الجداول والصور من الرئيسية إلى الاحتياطية (يُنسخ المختلف فقط). شغّله أول مرة لتعبئة الاحتياطية، ثم بعد أي رفع كبير أو دوريًا (أسبوعيًا مثلًا) لضمان التطابق؛ النسخ اللحظي يتم تلقائيًا مع كل معاملة. متاح فقط والنظام يعمل على الرئيسية.</small>
+<label class="ck"><input type="checkbox" id="prune" checked>حذف ما لم يعد موجودًا في الرئيسية (مطابقة كاملة)</label>
+<button class="b" id="b1" onclick="refreshBackup()">بدء النسخ الكامل الرئيسية ← الاحتياطية</button></div>
+
+<div class="card frm"><h2>٢) إعادة النظام للرئيسية بعد عودتها</h2>
+<small>١. أنشئ/أعِد تشغيل مشروع الرئيسية. ٢. لو كان مشروعًا جديدًا: شغّل الجزأين 1 و3 من backup_schema.sql عليه (مع الدوال) وأدخل عنوانه ومفتاحه أدناه. ٣. اختر الطريقة ثم ابدأ. تظل الاحتياطية هي العاملة حتى نهاية الخطوات، ولا يضيع أي شيء لأن التسجيل مستمر.</small>
+<label>عنوان الرئيسية (Project URL — بدون /rest/v1)</label><input id="pu" dir="ltr" placeholder="https://xxxx.supabase.co"><label>المفتاح العام (anon key) للرئيسية</label><input id="pk" dir="ltr">
+<button class="b g" onclick="savePrimary()">حفظ عنوان الرئيسية ونشره لكل المستخدمين</button>
+<label>طريقة الاسترجاع</label>
+<label class="ck"><input type="radio" name="rm" value="log" checked>الرئيسية سليمة وبياناتها كما كانت لحظة التوقف (أُعيد تشغيلها) ← إعادة تطبيق سجل التغييرات فقط</label>
+<label class="ck"><input type="radio" name="rm" value="full">الرئيسية جديدة/فارغة أو غير موثوقة ← نسخ كامل من الاحتياطية إليها</label>
+<label>للتأكيد اكتب كلمة: استرجاع</label><input id="rc" autocomplete="off">
+<button class="b r" id="b2" onclick="failback()">بدء الاسترجاع وتحويل المستخدمين للرئيسية</button></div>
+
+<div class="card"><b>سجل العمليات</b><div id="prog" style="font-weight:700;margin-top:6px"></div><div id="log"></div></div></main>
+<script src="js/app.js?v=43"></script><script>
+const U=guard(['admin']);
+const ORDER=['users','suppliers','accounts','contracts','contract_months','contract_periods','invoices','payments','treasury_opening','audit_log','core_student','core_permissiontype','core_suspensionreasontype','core_suspensionreason','core_paymentpermission','core_permissiondeletionlog'];
+const B=()=>EP.b,P=()=>EP.p;let BUSY=false,SY={};
+const E=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const say=t=>$('#prog').textContent=t;
+function log(t,k){const l=$('#log'),d=document.createElement('div');d.className=k||'';d.textContent=new Date().toLocaleTimeString('ar-EG')+' — '+t;l.appendChild(d);l.scrollTop=l.scrollHeight}
+const canon=v=>Array.isArray(v)?'['+v.map(canon).join(',')+']':v&&typeof v=='object'?'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+canon(v[k])).join(',')+'}':JSON.stringify(v);
+async function rq(e,path,m='GET',body,prefer='return=representation',ms=60000){let last;for(let a=0;a<3;a++){try{const r=await tmo(e.url+'/rest/v1/'+path,{method:m,headers:{...FH(e),'Content-Type':'application/json',Prefer:prefer},body:body!=null?JSON.stringify(body):undefined},ms);const t=await r.text();
+  if(r.status>=500&&a<2){await fsleep(1500);continue}if(!r.ok){const er=new Error(t||('HTTP '+r.status));er.status=r.status;throw er}return{text:t,rows:()=>t?JSON.parse(t):[],cr:r.headers.get('content-range')}}catch(er){last=er;if(er.status&&er.status<500)throw er;await fsleep(1500)}}throw last}
+async function pageAll(e,t){let o=[],last=null;for(;;){const r=(await rq(e,`${t}?select=*&order=id&limit=1000`+(last!=null?`&id=gt.${encodeURIComponent(last)}`:''))).rows();o=o.concat(r);if(r.length<1000)return o;last=r[r.length-1].id}}
+async function cnt(e,t){const r=await rq(e,t+'?select=id&limit=1','GET',null,'count=exact',15000);return +(r.cr||'0/0').split('/')[1]}
+const patchSys=b=>rq(B(),'sys_state?id=eq.1','PATCH',{...b,updated_at:new Date().toISOString()});
+async function sys(){return (await rq(B(),'sys_state?id=eq.1&select=*')).rows()[0]}
+async function maxSeq(){const r=(await rq(B(),'sync_log?select=seq&order=seq.desc&limit=1')).rows();return r.length?+r[0].seq:0}
+
+// ---------- الحالة ----------
+async function refreshStatus(cmp){try{SY=await sys();const pend=(await rq(B(),'sync_log?select=seq&seq=gt.'+SY.last_applied+'&limit=1','GET',null,'count=exact').then(r=>+(r.cr||'0/0').split('/')[1]).catch(()=>'؟'));
+ const bk=SY.active=='backup';$('#st').className='msg'+(bk?' e':'');$('#st').innerHTML=bk?`<b>⚠ النظام يعمل الآن على القاعدة الاحتياطية</b> منذ ${new Date(SY.failover_since).toLocaleString('ar-EG')}<br>سجلات بانتظار الإعادة للرئيسية: <b>${pend}</b>`:`<b>✓ النظام يعمل على القاعدة الرئيسية</b>`+(SY.failover_since?` — التسجيل ما زال مفعّلًا (${pend} سجل)`:'');
+ $('#pu').value=$('#pu').value||SY.primary_url||P().url;$('#pk').value=$('#pk').value||SY.primary_key||P().key;
+ if(cmp)await compare()}catch(e){$('#st').className='msg e';$('#st').textContent='تعذر قراءة حالة النظام من الاحتياطية: '+e.message}}
+async function compare(){$('#cmp').innerHTML='<small>جارٍ المقارنة…</small>';let h='<table class="rt"><tr><th>الجدول</th><th>الرئيسية</th><th>الاحتياطية</th></tr>';
+ for(const t of ORDER){let a='✗',b='✗';try{a=await cnt(P(),t)}catch(_){}try{b=await cnt(B(),t)}catch(_){}h+=`<tr><td>${t}</td><td>${a}</td><td class="${a!==b?'bad':''}">${b}</td></tr>`}$('#cmp').innerHTML=h+'</table>'}
+async function manualFail(){if(!confirm('تحويل كل المستخدمين للقاعدة الاحتياطية الآن؟ (للصيانة أو التجربة). تعود بخطوات القسم ٢.'))return;try{await rq(B(),'rpc/mark_failover','POST',{},'return=minimal');await foState(true);msg('تم التحويل للاحتياطية');refreshStatus()}catch(e){msg(e.message,1)}}
+async function savePrimary(){const u=$('#pu').value.trim().replace(/\/+$/,'').replace(/\/rest\/v1$/,''),k=$('#pk').value.trim();if(!/^https:\/\/[a-z0-9]+\.supabase\.co$/.test(u)||k.length<40)return msg('تأكد من العنوان والمفتاح',1);
+ try{await rq({url:u,key:k},'users?select=id&limit=1');}catch(e){if(!confirm('تعذر الوصول للرئيسية الجديدة الآن ('+e.message.slice(0,80)+'). حفظ العنوان على أي حال؟'))return}
+ await patchSys({primary_url:u,primary_key:k});EP.p={url:u,key:k};LS.s('fo_p',JSON.stringify(EP.p));msg('تم حفظ عنوان الرئيسية');refreshStatus()}
+
+// ---------- محرك النسخ الكامل ----------
+async function upsert(D,t,rows){const bad=[];for(let i=0;i<rows.length;i+=200){const c=rows.slice(i,i+200);
+  try{await rq(D,t+'?on_conflict=id','POST',c,'resolution=merge-duplicates,return=minimal')}catch(e){for(const r of c){try{await rq(D,t+'?on_conflict=id','POST',[r],'resolution=merge-duplicates,return=minimal')}catch(e2){bad.push(r.id);log(`${t} ${r.id}: ${e2.message.slice(0,140)}`,'e')}}}}return bad}
+async function diffRows(D,t,rows){if(!rows.length)return[];const lo=rows[0].id,hi=rows[rows.length-1].id;let ex=[];
+ try{ex=(await rq(D,`${t}?select=*&order=id&limit=5000&id=gte.${encodeURIComponent(lo)}&id=lte.${encodeURIComponent(hi)}`)).rows()}catch(_){}
+ const m=new Map(ex.map(r=>[String(r.id),canon(r)]));return rows.filter(r=>m.get(String(r.id))!==canon(r))}
+async function copyTable(S,D,t){let n=0,ch=0,bad=0;
+ if(t=='accounts'){const all=await pageAll(S,t),placed=new Set();let left=all;while(left.length){const L=left.filter(r=>!r.parent_id||placed.has(r.parent_id));if(!L.length){log('حسابات بلا أب موجود: '+left.length,'w');break}
+   const d=await diffRows(D,t,[...L].sort((a,b)=>String(a.id)<String(b.id)?-1:1));bad+=(await upsert(D,t,d)).length;ch+=d.length;n+=L.length;L.forEach(r=>placed.add(r.id));left=left.filter(r=>!placed.has(r.id))}}
+ else{let last=null;for(;;){const rows=(await rq(S,`${t}?select=*&order=id&limit=500`+(last!=null?`&id=gt.${encodeURIComponent(last)}`:''))).rows();if(!rows.length)break;last=rows[rows.length-1].id;
+   const d=await diffRows(D,t,rows);if(d.length)bad+=(await upsert(D,t,d)).length;ch+=d.length;n+=rows.length;say(`${t}: ${n}`);if(rows.length<500)break}}
+ log(`${t}: ${n} صف، نُسخ/حُدّث ${ch}`+(bad?`، فشل ${bad}`:''),bad?'e':'k');return bad}
+async function pruneTable(S,D,t){const s=new Set((await pageAll(S,t)).map(r=>String(r.id))),d=(await pageAll(D,t)).map(r=>r.id).filter(i=>!s.has(String(i)));
+ for(let i=0;i<d.length;i+=80)await rq(D,`${t}?id=in.(${d.slice(i,i+80).join(',')})`,'DELETE',null,'return=minimal');if(d.length)log(`${t}: حُذف ${d.length} صف زائد`,'w')}
+async function copyImages(S,D){const names=new Set();let last=null;
+ for(;;){const r=(await rq(S,'invoices?select=id,image_url&image_url=not.is.null&order=id&limit=1000'+(last?'&id=gt.'+last:''))).rows();r.forEach(x=>{const m=String(x.image_url).match(/\/photo\/([^"?#\s]+)/);if(m)names.add(m[1])});if(r.length<1000)break;last=r[r.length-1].id}
+ const L=[...names];let done=0,cp=0,fail=0;const one=async nm=>{try{const h=await tmo(`${D.url}/storage/v1/object/public/photo/${nm}`,{method:'HEAD'},15000);if(h.ok)return}catch(_){}
+  try{const g=await tmo(`${S.url}/storage/v1/object/public/photo/${nm}`,{},60000);if(!g.ok)throw Error('مصدر '+g.status);const b=await g.blob();
+   const p=await tmo(`${D.url}/storage/v1/object/photo/${nm}`,{method:'POST',headers:{...FH(D),'Content-Type':b.type||'application/octet-stream'},body:b},60000);if(!p.ok)throw Error(await p.text());cp++}catch(e){fail++;log('صورة '+nm+': '+e.message.slice(0,100),'e')}};
+ for(let i=0;i<L.length;i+=4){await Promise.all(L.slice(i,i+4).map(one));done=Math.min(L.length,i+4);say(`الصور ${done}/${L.length}`)}log(`الصور: ${L.length} مرجع، نُسخ ${cp}`+(fail?`، فشل ${fail}`:''),fail?'e':'k');return fail}
+async function fullCopy(S,D,prune){let bad=0;for(const t of ORDER)bad+=await copyTable(S,D,t);if(prune)for(const t of [...ORDER].reverse())await pruneTable(S,D,t);bad+=await copyImages(S,D);return bad}
+const lock=async f=>{if(BUSY)return msg('هناك عملية جارية',1);BUSY=true;document.querySelectorAll('button.b').forEach(b=>b.disabled=true);try{await f()}catch(e){log('توقفت العملية: '+e.message,'e');msg(e.message,1)}finally{BUSY=false;document.querySelectorAll('button.b').forEach(b=>b.disabled=false);say('');refreshStatus(true)}}
+
+function refreshBackup(){lock(async()=>{const s=await sys();if(s.active!='primary'||s.failover_since)throw Error('النظام في وضع التحويل — استخدم القسم ٢ أولًا');
+ if(!confirm('بدء النسخ الكامل من الرئيسية إلى الاحتياطية؟'))return;log('بدء النسخ الكامل الرئيسية ← الاحتياطية');const bad=await fullCopy(P(),B(),$('#prune').checked);
+ if(!bad){LS.d('fo_stale');LS.d('fo_q');log('اكتمل النسخ بنجاح','k');msg('اكتمل تحديث الاحتياطية')}else{log('اكتمل مع '+bad+' إخفاق (راجع السجل)','e');msg('اكتمل مع أخطاء',1)}})}
+
+// ---------- الاسترجاع ----------
+async function replay(from){let ap=from,n=0;for(;;){const L=(await rq(B(),`sync_log?select=*&seq=gt.${ap}&order=seq&limit=500`)).rows();if(!L.length)return n;
+  for(let i=0;i<L.length;){const x=L[i];let ok=true;
+   try{if(x.op=='D'){await rq(P(),`${x.tbl}?id=eq.${encodeURIComponent(x.pk)}`,'DELETE',null,'return=minimal');i++}
+    else{const batch=[x];let j=i+1;while(j<L.length&&L[j].op!='D'&&L[j].tbl==x.tbl&&batch.length<100){batch.push(L[j]);j++}
+     const m=new Map();batch.forEach(b=>m.set(b.pk,b.data));await rq(P(),x.tbl+'?on_conflict=id','POST',[...m.values()],'resolution=merge-duplicates,return=minimal');i=j}}
+   catch(e){ok=false;if(!confirm(`فشل تطبيق السجل ${x.seq} (${x.tbl} ${x.op}):\n${e.message.slice(0,200)}\n\nموافق = تخطي هذا السجل والمتابعة، إلغاء = إيقاف العملية`))throw Error('أُوقف عند السجل '+x.seq+': '+e.message.slice(0,120));log(`تُخطّي السجل ${x.seq}`,'w');i++}
+   if(ok)n++}
+  ap=+L[L.length-1].seq;await patchSys({last_applied:ap});say(`أُعيد تطبيق حتى السجل ${ap}`)}}
+function failback(){if($('#rc').value.trim()!='استرجاع')return msg('اكتب كلمة: استرجاع',1);lock(async()=>{const s=await sys();if(s.active!='backup')throw Error('النظام يعمل على الرئيسية أصلًا');
+ const u=s.primary_url||P().url,k=s.primary_key||P().key;EP.p={url:u,key:k};await rq(P(),'users?select=id&limit=1','GET',null,'return=representation',15000).catch(e=>{throw Error('الرئيسية غير متاحة بعد: '+e.message.slice(0,100))});
+ const mode=document.querySelector('input[name=rm]:checked').value;let ap=+s.last_applied||0;
+ if(mode=='full'){const mx=await maxSeq();log('نسخ كامل من الاحتياطية إلى الرئيسية…');const bad=await fullCopy(B(),P(),false);if(bad)throw Error('فشل نسخ '+bad+' عنصر — لن يتم التحويل. راجع السجل');ap=mx;await patchSys({last_applied:ap})}
+ log('إعادة تطبيق السجل المتراكم…');let n=await replay(ap);log('أُعيد تطبيق '+n+' عملية','k');
+ if(mode=='log'){log('نسخ الصور الناقصة إلى الرئيسية…');await copyImages(B(),P())}
+ await patchSys({active:'primary'});log('تم تحويل المستخدمين للرئيسية — أُبقي التسجيل مفعّلًا لالتقاط ما يُكتب أثناء التحويل','w');
+ for(let i=0;i<4;i++){for(let c=45;c>0;c-=5){say('انتظار انتقال المتصفحات… '+c+' ث');await fsleep(5000)}const m=await replay(+(await sys()).last_applied);if(m)log('التُقط وأُعيد '+m+' عملية متأخرة','k')}
+ await patchSys({failover_since:null});log('اكتمل الاسترجاع: النظام يعمل على الرئيسية، وتوقف التسجيل','k');msg('اكتمل الاسترجاع بنجاح');await foState(true)})}
+refreshStatus(true);
+</script></body></html>
