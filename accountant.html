@@ -157,8 +157,8 @@ function drawMine(){const t=today();let a=t,b=t;if(MP=='week'){const d=new Date(
  $('#mstat').innerHTML=`<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:6px"><div class="stat"><small>عدد الفواتير</small><b>${L.length}</b></div><div class="stat"><small>إجمالي فواتير الإيراد</small><b style="color:#237a4b">${money(si)}</b></div><div class="stat"><small>إجمالي فواتير المصروف</small><b style="color:#b3341f">${money(so)}</b></div></div><small>${a?fdu(a):'البداية'} ← ${b?fdu(b):'اليوم'}</small>`;
  $('#mlist').innerHTML=months(L,i=>i.created_at,i=>{const [st,sc]=stOf(i);return `<div class="row" style="flex-wrap:wrap"><div style="flex:1;min-width:200px"><span class="t">${esc(i.suppliers.name)}</span> <span class="bd" style="background:#e8f1f0">${TNM[i.type]||''}</span><small>${esc(i.contracts.title)} • ${esc(i.code||'')} • ${i.dest=='treasury'?'الخزينة':'تحويل'}</small>${i.account_id&&accPath(i.account_id)?`<small>الحساب: ${esc(accPath(i.account_id))}</small>`:''}${i.description?`<small>${esc(i.description)}</small>`:''}<small>تاريخ الفاتورة: ${fdu(i.created_at)}</small><small style="color:${sc}">${st}</small></div><div style="text-align:end"><div class="amt">${money(i.amount)}</div><div style="display:flex;gap:6px;margin-top:6px;justify-content:flex-end;flex-wrap:wrap">${noApp(i)?`<button class="b s" onclick="oe('${i.id}')">تعديل</button><button class="b s r" onclick="delInv('${i.id}')">حذف</button>`:'<small>نُفِّذت — لا تُعدَّل</small>'}${i.type!='bill'?`<button class="b s g" onclick="prI('${i.id}')">طباعة</button>`:''}</div></div></div>`},i=>+i.amount,a2=>`إيراد: <b>${money(a2.filter(x=>x.type=='income').reduce((s,x)=>s+ +x.amount,0))}</b> • مصروف: <b>${money(a2.filter(x=>x.type!='income').reduce((s,x)=>s+ +x.amount,0))}</b>`)||'<div class="msg">لا توجد فواتير أنشأتها في هذه الفترة</div>'}
 // ---------- المتبقي من العقود الشهرية (عرض + Excel + PDF) ----------
-let MQ='cur',MR=[],MLBL='';
-document.querySelectorAll('#rq button').forEach(b=>b.onclick=()=>{MQ=b.dataset.v;document.querySelectorAll('#rq button').forEach(x=>x.classList.toggle('on',x==b));$('#rpmw').classList.toggle('hide',MQ!='pm');$('#rpcw').classList.toggle('hide',MQ!='custom');runM()});
+let ACC_REPORT_MODE='cur',MR=[],MLBL='';
+document.querySelectorAll('#rq button').forEach(b=>b.onclick=()=>{ACC_REPORT_MODE=b.dataset.v;document.querySelectorAll('#rq button').forEach(x=>x.classList.toggle('on',x==b));$('#rpmw').classList.toggle('hide',ACC_REPORT_MODE!='pm');$('#rpcw').classList.toggle('hide',ACC_REPORT_MODE!='custom');runM()});
 const MH=['الاسم','كود الموظف','الهاتف','المجال','العقد الرئيسي','فترة العقد','الشهر','قيمة الشهر','المرحَّل','غرامة التأخير','المستحق','المحصَّل','المتبقي','مُصدَر ولم يُحصَّل','المدفوع (مصروف)'];
 let MCH=new Map(),BILL=null;
 function mgroup(){const G=new Map();I.forEach(i=>{if(i.month_id){if(!G.has(i.month_id))G.set(i.month_id,[]);G.get(i.month_id).push(i)}});return G}
@@ -172,9 +172,9 @@ function mchain(b,G){const by=new Map(),out=new Map();MON.forEach(m=>{if(!(+m.am
    out.set(m.id,{m,c,val:v,pin:P,fin:F,fee,carry:rnd(P+F),from:prev,due:rnd(dueP+dueF),col,cf,rem,billed,open,out:outp,next:null,toBill:Math.max(0,rnd(rem-open-openPrev))});
    if(prev)out.get(prev.id).next=m;openPrev+=open;P=Prem;F=Frem;prev=m})});
  return out}
-function runM(){let a,b;if(MQ=='cur')a=b=today().slice(0,7);else if(MQ=='pm')a=b=$('#rpm').value;else{a=$('#rpa').value;b=$('#rpb').value}
+function runM(){let a,b;if(ACC_REPORT_MODE=='cur')a=b=today().slice(0,7);else if(ACC_REPORT_MODE=='pm')a=b=$('#rpm').value;else{a=$('#rpa').value;b=$('#rpb').value}
  MLBL=(a&&b&&a!=b)?a+'_'+b:(a||b||'all');MR=[];
- if((MQ=='pm'&&!a)||(MQ=='custom'&&!a&&!b)){$('#msheet').innerHTML='<div class="msg noprint">اختر '+(MQ=='pm'?'الشهر':'الفترة')+'</div>';return}
+ if((ACC_REPORT_MODE=='pm'&&!a)||(ACC_REPORT_MODE=='custom'&&!a&&!b)){$('#msheet').innerHTML='<div class="msg noprint">اختر '+(ACC_REPORT_MODE=='pm'?'الشهر':'الفترة')+'</div>';return}
  MCH=mchain(b||'',mgroup());const q=dg(nz($('#rps').value)),all=$('#rpall').checked,tail=new Map();MCH.forEach(r=>{if(!r.next)tail.set(r.c.id,r.rem)});
  MR=[...MCH.values()].filter(r=>(!a||r.m.month.slice(0,7)>=a)&&(!b||r.m.month.slice(0,7)<=b)).map(r=>({...r,s:S.find(x=>x.id==r.c.supplier_id)})).filter(r=>r.s)
   .filter(r=>(all||(r.rem>0.005&&(!r.next||(tail.get(r.c.id)||0)>0.005)))&&(!q||dg(nz(r.s.name+' '+r.s.code+' '+(r.s.phone||'')+' '+r.c.title+' '+mlabel(r.m.month)+' '+r.m.month.slice(0,7))).includes(q)))
