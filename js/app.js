@@ -1,13 +1,83 @@
-const SB='https://jupcllnvlaxsvfyoyisb.supabase.co',KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp1cGNsbG52bGF4c3ZmeW95aXNiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTExNzUxOTcsImV4cCI6MjEwNjc1MTE5N30.wfjngx7XEfXz432ZpRNFiSMvcxNRdhotuvelmltEcLI';
+// ====================================================================
+//  طبقة الاتصال مع التحويل التلقائي للقاعدة الاحتياطية (Failover)
+//  p = القاعدة الرئيسية ، b = القاعدة الاحتياطية
+// ====================================================================
+const EP={p:{url:'https://jupcllnvlaxsvfyoyisb.supabase.co',key:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imp1cGNsbG52bGF4c3ZmeW95aXNiIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTExNzUxOTcsImV4cCI6MjEwNjc1MTE5N30.wfjngx7XEfXz432ZpRNFiSMvcxNRdhotuvelmltEcLI'},
+ b:{url:'https://myizthdmrdmfxikbozhd.supabase.co',key:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im15aXp0aGRtcmRtZnhpa2JvemhkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzUwNjE2NzcsImV4cCI6MjA5MDYzNzY3N30.4PFIKlWWm84c0fOgZgBu5DlcB4q2S2pPrnOD3RYqHS0'}};
+const LS={g(k){try{return localStorage.getItem(k)}catch(_){return null}},s(k,v){try{localStorage.setItem(k,v)}catch(_){}},d(k){try{localStorage.removeItem(k)}catch(_){}}};
+try{const po=JSON.parse(LS.g('fo_p')||'null');if(po&&po.url&&po.key)EP.p=po}catch(_){}   // رئيسية جديدة بعد إعادة إنشائها (تُقرأ من sys_state)
+let FOM=LS.g('fo_mode')=='b'?'b':'p';                 // الوضع الحالي لهذا المتصفح
+let SB=EP[FOM].url,KEY=EP[FOM].key;                    // تبقى بنفس الأسماء لبقية الصفحات (backup.html مثلًا)
+const curEp=()=>EP[FOM],FH=e=>({apikey:e.key,Authorization:'Bearer '+e.key});
+const fsleep=ms=>new Promise(r=>setTimeout(r,ms));
+function setMode(m){FOM=m;LS.s('fo_mode',m);SB=EP[m].url;KEY=EP[m].key;foBanner()}
+async function tmo(url,o,ms){const c=new AbortController(),t=setTimeout(()=>c.abort(),ms||20000);try{return await fetch(url,{...o,signal:c.signal})}finally{clearTimeout(t)}}
+function uuid(){if(crypto.randomUUID)return crypto.randomUUID();const b=crypto.getRandomValues(new Uint8Array(16));b[6]=b[6]&15|64;b[8]=b[8]&63|128;const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join('');return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20)}
+const UT=new Set(['users','accounts','suppliers','contracts','contract_months','contract_periods','invoices','payments','treasury_opening','audit_log']);
+// معرّفات تُولَّد من المتصفح ليصبح أي تكرار/إعادة محاولة آمنًا (نفس السجل لا يتكرر في القاعدتين)
+function withIds(path,body){const t=path.split('?')[0];if(!UT.has(t)||!body)return body;
+ const f=o=>{if(o&&typeof o=='object'&&!o.id)o={...o,id:uuid()};if(t=='audit_log'&&o&&!o.created_at)o={...o,created_at:new Date().toISOString()};return o};return Array.isArray(body)?body.map(f):f(body)}
+// ---- فحص الرئيسية (3 محاولات) قبل اعتبارها متوقفة ----
+async function probe(e){for(let i=0;i<3;i++){try{const r=await tmo(e.url+'/rest/v1/users?select=id&limit=1',{headers:FH(e)},4000);if(r.status<500&&r.status!=402)return true}catch(_){}await fsleep(1200)}return false}
+async function rawSend(e,path,method,body,prefer,ms){const r=await tmo(e.url+'/rest/v1/'+path,{method,headers:{...FH(e),'Content-Type':'application/json',Prefer:prefer},body:body!=null?JSON.stringify(body):undefined},ms||(method=='GET'?20000:60000));return{ok:r.ok,status:r.status,text:await r.text()}}
+// يرجع: 'retry' (عطل عابر) | 'switched' (تم التحويل للاحتياطية) | false (لا يمكن)
+async function failOver(e){if(FOM!='p')return false;if(await probe(e))return 'retry';
+ try{const r=await rawSend(EP.b,'rpc/mark_failover','POST',{},'return=minimal',8000);if(!r.ok)return false}catch(_){return false}
+ setMode('b');return 'switched'}
+// ---- حالة النظام من الاحتياطية (مرجع وحيد لمن يعمل الآن) ----
+let FOT=+LS.g('fo_t')||0;
+async function foState(force){if(!force&&Date.now()-FOT<20000)return;FOT=Date.now();LS.s('fo_t',FOT);
+ try{const r=await rawSend(EP.b,'sys_state?id=eq.1&select=active,primary_url,primary_key','GET',null,'return=representation',4000);if(!r.ok)return;const s=JSON.parse(r.text)[0];if(!s)return;
+  if(s.primary_url&&s.primary_key&&(s.primary_url!=EP.p.url||s.primary_key!=EP.p.key)){EP.p={url:s.primary_url,key:s.primary_key};LS.s('fo_p',JSON.stringify(EP.p));if(FOM=='p')setMode('p')}
+  if(s.active=='backup'&&FOM=='p')setMode('b');else if(s.active=='primary'&&FOM=='b')setMode('p')}catch(_){}}
+// ---- نسخ مرآة للاحتياطية بعد كل كتابة ناجحة على الرئيسية ----
+let MQ=[],MBUSY=false,STALE=LS.g('fo_stale')=='1';try{MQ=JSON.parse(LS.g('fo_q')||'[]')}catch(_){}
+const mSave=()=>{try{const s=JSON.stringify(MQ);if(s.length<2e6)LS.s('fo_q',s);else{LS.d('fo_q');stale()}}catch(_){}};
+function stale(){STALE=true;LS.s('fo_stale','1');foBanner()}
+function mirror(path,method,rows){const t=path.split('?')[0];if(t.startsWith('rpc/'))return;if(/[?&]select=/.test(path)){stale();return}
+ const j=method=='DELETE'?{t,op:'D',ids:rows.map(r=>r.id).filter(Boolean),n:0}:{t,op:'U',rows,n:0};if(j.op=='D'&&!j.ids.length||j.op=='U'&&!rows.length)return;MQ.push(j);mSave();mPump()}
+async function mPump(){if(MBUSY||FOM!='p'||!MQ.length)return;MBUSY=true;
+ try{while(MQ.length&&FOM=='p'){const j=MQ[0];let r;
+   try{r=j.op=='D'?await rawSend(EP.b,j.t+'?id=in.('+j.ids.join(',')+')','DELETE',null,'return=minimal'):await rawSend(EP.b,j.t+'?on_conflict=id','POST',j.rows,'resolution=merge-duplicates,return=minimal')}catch(_){break}
+   if(r.ok||r.status==404){MQ.shift();mSave();continue}
+   if(r.status>=500){break}
+   if(++j.n<5){MQ.push(MQ.shift());mSave();await fsleep(500);continue}   // مثلًا مفتاح أجنبي لم يصل بعد
+   MQ.shift();mSave();stale()}}
+ finally{MBUSY=false;foBanner()}}
+setInterval(()=>{if(FOM=='p')mPump();foState()},20000);
+// ---- الواجهة الرئيسية للاتصال (نفس التوقيع القديم) ----
 async function api(path,method='GET',body,prefer='return=representation'){
- const r=await fetch(SB+'/rest/v1/'+path,{method,headers:{apikey:KEY,Authorization:'Bearer '+KEY,'Content-Type':'application/json',Prefer:prefer},body:body?JSON.stringify(body):undefined});
- const t=await r.text();if(!r.ok){const e=new Error(t);e.dup=/23505/.test(t);throw e}return t?JSON.parse(t):[]}
+ await foState();if(method=='POST')body=withIds(path,body);let orig=0;
+ for(let a=0;a<3;a++){const e=curEp();let r;
+  try{r=await rawSend(e,path,method,body,prefer)}
+  catch(err){const f=await failOver(e);if(f){orig++;continue}throw new Error('تعذر الاتصال بالخادم: '+(err.name=='AbortError'?'انتهت المهلة':err.message))}
+  if(!r.ok&&(r.status>=500||r.status==402)&&FOM=='p'){const f=await failOver(e);if(f){orig++;continue}}
+  if(!r.ok){
+   // إعادة محاولة POST بعد انقطاع غامض: إن كان السجل سُجّل فعلًا نقرأه بدل أن نعطي خطأ تكرار
+   if(orig&&method=='POST'&&/_pkey/.test(r.text)&&body){const ids=(Array.isArray(body)?body:[body]).map(x=>x.id).filter(Boolean);if(ids.length){const g=await rawSend(curEp(),path.split('?')[0]+'?id=in.('+ids.join(',')+')','GET',null,'return=representation');if(g.ok)return JSON.parse(imgFix(g.text))}}
+   const er=new Error(r.text);er.dup=/23505/.test(r.text);throw er}
+  let raw=null;if(FOM=='p'&&method!='GET'&&r.text)try{raw=JSON.parse(r.text)}catch(_){}
+  if(FOM=='p'&&method!='GET'){if(prefer.includes('return=minimal'))mirror(path,method,method=='POST'?(Array.isArray(body)?body:[body]):[]);else if(raw)mirror(path,method,Array.isArray(raw)?raw:[raw])}
+  return r.text?JSON.parse(imgFix(r.text)):[]}
+ throw new Error('تعذر إتمام الطلب')}
+// روابط الصور تُعاد كتابتها لتشير للقاعدة العاملة حاليًا (الرئيسية أو الاحتياطية)
+const imgFix=t=>t.includes('/storage/v1/object/public/photo/')?t.replace(/https:\/\/[a-z0-9]+\.supabase\.co(\/storage\/v1\/object\/public\/photo\/)/g,(m,p)=>curEp().url+p):t;
 // جلب كل الصفوف على دفعات (مشترك لكل الصفحات)
 async function apiAll(p){let o=[],i=0;p=/order=/.test(p)?p.replace(/order=([^&]+)/,'order=$1,id'):p+(p.includes('?')?'&':'?')+'order=id';for(;;){const r=await api(p+'&limit=1000&offset='+i);o=o.concat(r);if(r.length<1000)return o;i+=1000}}
 async function upload(file){
- const n=Date.now()+'_'+file.name.replace(/[^\w.]/g,'');
- const r=await fetch(`${SB}/storage/v1/object/photo/${n}`,{method:'POST',headers:{apikey:KEY,Authorization:'Bearer '+KEY,'Content-Type':file.type},body:file});
- if(!r.ok)throw new Error(await r.text());return `${SB}/storage/v1/object/public/photo/${n}`}
+ const n=Date.now()+'_'+file.name.replace(/[^\w.]/g,''),put=async e=>{const r=await tmo(`${e.url}/storage/v1/object/photo/${n}`,{method:'POST',headers:{...FH(e),'Content-Type':file.type},body:file},60000);if(!r.ok)throw new Error(await r.text())};
+ let e=curEp();
+ try{await put(e)}catch(err){const f=FOM=='p'?await failOver(e):false;if(!f)throw err;e=curEp();await put(e)}
+ if(FOM=='p')put(EP.b).catch(stale);   // نسخة الصورة في الاحتياطية (تُستكمل من صفحة المزامنة إن فشلت)
+ return `${e.url}/storage/v1/object/public/photo/${n}`}
+// ---- شريط الحالة ----
+function foBanner(){const f=()=>{let b=document.getElementById('fob');if(!b){b=document.createElement('div');b.id='fob';b.className='noprint';document.body.appendChild(b)}
+  const u=(()=>{try{return JSON.parse(sessionStorage.getItem('u')||'null')}catch(_){return null}})(),adm=u&&(u.role=='admin'||u.role=='manager');
+  if(FOM=='b'){b.style.cssText='position:fixed;bottom:0;inset-inline:0;z-index:99;background:#b3341f;color:#fff;padding:8px 12px;font-size:.85rem;text-align:center';b.textContent='⚠ النظام يعمل الآن على القاعدة الاحتياطية — ستُنقل كل المعاملات تلقائيًا إلى الرئيسية عند عودتها (لا تُغلق العمل).'}
+  else if(adm&&(STALE||MQ.length)){b.style.cssText='position:fixed;bottom:0;inset-inline:0;z-index:99;background:#fff4d6;color:#8a6200;padding:6px 12px;font-size:.8rem;text-align:center';b.textContent='النسخة الاحتياطية تحتاج مزامنة'+(MQ.length?' ('+MQ.length+' عملية معلقة)':'')+' — افتح صفحة «المزامنة».'}
+  else b.style.display='none'};
+ if(document.body)f();else document.addEventListener('DOMContentLoaded',f)}
+foBanner();if(FOM=='p')mPump();
 async function sha(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
 const $=s=>document.querySelector(s);
 const me=()=>JSON.parse(sessionStorage.getItem('u')||'null');
@@ -16,7 +86,7 @@ const fdate=d=>new Date(d).toLocaleDateString('ar-EG');
 // رابط آمن لفتح صورة الفاتورة الورقية في تبويب جديد (يعيد نصًا فارغًا إن لم تُرفع صورة)
 const imgL=(u,t)=>u?`<a href="${String(u).replace(/&/g,'&amp;').replace(/"/g,'&quot;')}" target="_blank" rel="noopener">${t||'📎 عرض صورة الفاتورة'}</a>`:'';
 // ===== الصلاحيات التفصيلية (تُخزَّن في users.perms) =====
-const PERM_PAGES=[['accountant.html','المحاسبة'],['treasury.html','الخزينة'],['students.html','إيرادات الطلاب'],['report.html','التقارير وكشف الحساب'],['approvals.html','الاعتمادات'],['chairman.html','متابعة المورد'],['audit.html','سجل التدقيق'],['admin.html','الرفع'],['accounts.html','دليل الحسابات'],['manage.html','التعديل والحذف'],['users.html','إدارة المستخدمين'],['stamp.html','ختم الجامعة'],['backup.html','النسخ الاحتياطي'],['overview.html','اللوحة التنفيذية']];
+const PERM_PAGES=[['accountant.html','المحاسبة'],['treasury.html','الخزينة'],['students.html','إيرادات الطلاب'],['report.html','التقارير وكشف الحساب'],['approvals.html','الاعتمادات'],['chairman.html','متابعة المورد'],['audit.html','سجل التدقيق'],['admin.html','الرفع'],['accounts.html','دليل الحسابات'],['manage.html','التعديل والحذف'],['users.html','إدارة المستخدمين'],['stamp.html','ختم الجامعة'],['backup.html','النسخ الاحتياطي'],['sync.html','المزامنة والتحويل'],['overview.html','اللوحة التنفيذية']];
 const PERM_TILES={
 'accountant.html':[["go('sup')",'مورد جديد'],["go('con')",'عقد رئيسي جديد'],["go('mon')",'العقود الشهرية'],["go('inv')",'فاتورة فرعية'],["go('open')",'دفع المتبقي'],["go('edit')",'تعديل فاتورة'],["go('mine')",'فواتيري'],["go('mrep')",'المتبقي من العقود الشهرية'],["go('bsum')",'ملخص أرصدة الخزينة'],["go('imp')",'رفع Excel'],["go('list')",'الموردون والعقود'],["location.href='report.html'",'كشف الحساب والتقارير']],
 'treasury.html':[['tab(1)','المستحقات'],['tab(2)','قيد جديد'],['tab(3)','آخر العمليات'],['tab(4)','تقرير الخزينة'],['tab(5)','رصيد الخزينة'],['tab(6)','ملخص أرصدة الخزينة']],
