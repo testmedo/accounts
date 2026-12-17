@@ -37,7 +37,7 @@ async function rq(e,path,m='GET',body,prefer='return=representation',ms=60000){l
 async function pageAll(e,t){let o=[],last=null;for(;;){const r=(await rq(e,`${t}?select=*&order=id&limit=1000`+(last!=null?`&id=gt.${encodeURIComponent(last)}`:''))).rows();o=o.concat(r);if(r.length<1000)return o;last=r[r.length-1].id}}
 async function cnt(e,t){const r=await rq(e,t+'?select=id&limit=1','GET',null,'count=exact',15000);return +(r.cr||'0/0').split('/')[1]}
 const patchSys=b=>rq(B(),'sys_state?id=eq.1','PATCH',{...b,updated_at:new Date().toISOString()});
-async function sys(){return (await rq(B(),'sys_state?id=eq.1&select=*')).rows()[0]}
+async function sys(){const r=(await rq(B(),'sys_state?id=eq.1&select=*')).rows()[0];if(!r)throw Error('جدول sys_state فارغ للمتصفح: غالبًا RLS مفعّلة عليه في الاحتياطية بلا سياسة، أو لم يُنشأ الصف. عطّل RLS وامنح anon الصلاحية (انظر الشرح)');return r}
 async function maxSeq(){const r=(await rq(B(),'sync_log?select=seq&order=seq.desc&limit=1')).rows();return r.length?+r[0].seq:0}
 
 // ---------- الحالة ----------
