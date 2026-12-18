@@ -1,0 +1,25 @@
+<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>اعتماد الفاتورة</title>
+<link href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;700&display=swap" rel="stylesheet"><link rel="stylesheet" href="css/style.css?v=43"></head><body>
+<header><img src="assets/logo.png" alt="شعار الجامعة"><h1>اعتماد الفاتورة</h1><button onclick="location.href='index.html'">الرئيسية</button></header>
+<main><div id="box" class="card frm"><div class="msg">جارٍ التحميل…</div></div></main>
+<script src="js/app.js?v=43"></script><script>
+const E=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'),TN={income:'تحصيل / إيراد',pay:'صرف',bill:'فاتورة'};
+const ID=new URLSearchParams(location.search).get('id'),U=(()=>{try{return JSON.parse(sessionStorage.getItem('u')||'null')}catch(_){return null}})();
+if(!U){sessionStorage.setItem('next',location.pathname.split('/').pop()+location.search);location.replace('index.html')}
+const tm=t=>t?new Date(t).toLocaleString('ar-EG',{timeZone:'Africa/Cairo',dateStyle:'medium',timeStyle:'short'}):'';
+function details(i){return `<h2>فاتورة ${E(i.code||'')}</h2><div class="row"><div><span class="t">${E(i.suppliers?.name)}</span><small>${E(i.contracts?.title)} • ${E(TN[i.type]||i.type)}</small><small>${E(i.description||'')}</small><small>تاريخ الفاتورة: ${fdate(i.created_at)} • أنشأها: ${E(i.cr?.full_name||'')}</small>${i.image_url?`<a href="${E(i.image_url)}" target="_blank">عرض صورة الفاتورة</a>`:''}</div><div class="amt">${money(i.amount)}</div></div>`}
+function state(i){if(i.apv=='pending')return `<button class="b" id="go" onclick="go()">اعتماد الفاتورة</button><div id="res"></div>`;
+ return `<div class="msg ${i.apv=='approved'?'':'e'}">${i.apv=='approved'?'✅ هذه الفاتورة معتمدة':'❌ هذه الفاتورة مرفوضة'}${i.ap?.full_name?' بواسطة <b>'+E(i.ap.full_name)+'</b>':''}${i.apv_at?' — '+tm(i.apv_at):''}</div>`}
+let INV;
+async function load(){try{if(!ID)throw Error('رابط غير صالح');INV=(await api(`invoices?id=eq.${encodeURIComponent(ID)}&select=*,suppliers(name,code),contracts(title),cr:users!invoices_created_by_fkey(full_name),ap:users!invoices_apv_by_fkey(full_name)`))[0];
+ if(!INV)throw Error('الفاتورة غير موجودة');$('#box').innerHTML=details(INV)+state(INV)}catch(e){$('#box').innerHTML='<div class="msg e">'+E(e.message)+'</div>'}}
+async function go(){const b=$('#go');b.disabled=true;b.textContent='جارٍ الاعتماد…';const out=h=>$('#res').innerHTML=h,reset=()=>{b.disabled=false;b.textContent='اعتماد الفاتورة'};
+ try{const j=await api('rpc/approve_invoice_tg','POST',{p_invoice_id:ID,p_user_id:U.id});   // دالة SQL: تحديث مشروط + تحديث رسالة تيليجرام
+  if(!j.ok){reset();return out('<div class="msg e">'+E(j.error||'تعذر الاعتماد')+'</div>')}
+  b.remove();
+  if(j.already)return out(`<div class="msg e">⚠ ${j.status=='approved'?'سبق اعتماد هذه الفاتورة':'هذه الفاتورة سبق رفضها'} بواسطة <b>${E(j.by||'—')}</b> ${j.at?'بتاريخ '+tm(j.at):''}</div>`);
+  out(`<div class="msg">✅ تم الاعتماد بواسطة <b>${E(j.by)}</b> الساعة <b>${E(j.at_time)}</b>${j.telegram=='failed'?'<br><small>تعذّر تحديث رسالة تيليجرام (الاعتماد تم بنجاح).</small>':''}</div>`);
+  if(FOM=='p'){try{if(j.invoice)mirror('invoices','PATCH',[j.invoice]);if(j.audit)mirror('audit_log','POST',[j.audit])}catch(_){}}   // نسخة مرآة للاحتياطية
+ }catch(e){reset();out('<div class="msg e">'+E(errT(e))+'</div>')}}
+if(U)load();
+</script></body></html>
